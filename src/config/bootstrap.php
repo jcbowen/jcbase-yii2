@@ -51,6 +51,7 @@ const CLIENT_FEISHU_MICRO_APP      = 18;
 const CLIENT_DINGTALK              = 19;
 const CLIENT_DINGTALK_MINI_PROGRAM = 20;
 const CLIENT_JINGDONG_MINI_PROGRAM = 21;
+const CLIENT_HARMONY               = 22;
 const CLIENT_LIST                  = [
     CLIENT_UNKNOWN               => '未知',
     CLIENT_ANDROID               => '安卓',
@@ -74,6 +75,7 @@ const CLIENT_LIST                  = [
     CLIENT_DINGTALK              => '钉钉',
     CLIENT_DINGTALK_MINI_PROGRAM => '钉钉小程序',
     CLIENT_JINGDONG_MINI_PROGRAM => '京东小程序',
+    CLIENT_HARMONY               => '鸿蒙',
 ];
 
 // 空日期字符串（一般用于日期字段表示为空）
