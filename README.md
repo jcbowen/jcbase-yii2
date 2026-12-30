@@ -16,6 +16,7 @@ yii2基础扩展库，提供一些常用公共方法、基础控制器、常用�
 * 验证码显示、扩展
 * AES加解密
 * SM4加解密（国密，OpenSSL 不支持时自动降级到纯 PHP 实现）
+* ID 加解密（IdCipher，SM4-CBC + URL-safe Base64，与 Go 共享库 jcbaseGo 的 IDCipher 逐字节互通）
 * 基础工具包
 * CRUD类封装
 * 默认附件表数据模型
@@ -315,6 +316,16 @@ $decrypted = AES::decrypt($encrypted, $key, $iv);
 SM4 为国密算法，OpenSSL 要 1.1.1 及以上才支持；CentOS 7 默认的 OpenSSL 1.0.2 没有该算法。
 组件会自动探测环境：支持时走 OpenSSL，不支持时自动降级到内置的纯 PHP 实现，两条路径的密文完全互通。
 
+编码格式（推荐使用语义清晰的新名称，旧名称 Std / Raw / RawURL 作为别名保留、行为完全一致）：
+
+| 名称 | 说明 | 等价 Go 写法 |
+| --- | --- | --- |
+| `Base64`（旧名 `Std`） | 标准 Base64，保留 `=` 填充 | `base64.StdEncoding` |
+| `Base64NoPad`（旧名 `Raw`） | 标准 Base64，去掉填充 | `base64.RawStdEncoding` |
+| `Base64URL`（旧名 `RawURL`） | URL-safe（+→-、/→_），去掉填充 | `base64.RawURLEncoding` |
+| `Base64URLPad` | URL-safe（+→-、/→_），保留填充 | `base64.URLEncoding` |
+| `Hex` | 十六进制小写 | `hex.EncodeToString` |
+
 ```php
 <?php
 
@@ -326,7 +337,7 @@ $encrypted = (new SM4([
     'key'      => 'jcbase.sm4_key__', // 密钥，必须16字节
     'iv'       => 'jcbase.sm4_iv___', // 初始化向量，必须16字节（ECB模式不需要）
     'mode'     => 'CBC',              // 加密模式，CBC / ECB
-    'encoding' => 'Std',              // 输出编码，Std / Raw / RawURL / Hex
+    'encoding' => 'Base64',           // 输出编码，见上表
 ]))->encrypt();
 
 // 解密
@@ -344,7 +355,51 @@ print_r(SM4::selfTest());
 > 注意：旧版本存在「手动 PKCS7 填充 + OpenSSL 默认再填一次」的双重填充缺陷，现已修复为标准单次 PKCS7 填充。
 > 旧版本产生的历史密文与本版本不兼容，需先解密后重新加密迁移。
 
-#### 6. Redis操作使用
+#### 6. ID 加解密使用（IdCipher）
+
+`IdCipher` 用于把自增 ID 加密成适合放进 URL / 二维码的短密文，与 Go 共享库 jcbaseGo 的 `IDCipher` 逐字节互通
+（SM4-CBC + URL-safe Base64、保留 `=` 填充），App / Go / PHP 三端可互解。
+
+```php
+<?php
+
+use Jcbowen\JcbaseYii2\components\IdCipher;
+
+// 加密（默认密钥，与 jcbaseGo 一致）
+$cipher = (new IdCipher())->encrypt(193);        // cSHlPi3w4JXdWHfLTfTD9w==
+$id     = (new IdCipher())->decrypt($cipher);    // 193
+
+// 业务 ID 恒为正，用 decryptNonZero 直接拦截 0 值
+$hid   = (new IdCipher())->decryptNonZero($cipher);
+
+// 拼进 URL、二维码等对外暴露的内容
+$qr = 'https://example.com/detail?id=' . (new IdCipher())->encrypt($id);
+```
+
+密钥来源（优先级从高到低）：构造参数 > `params.php` 配置 > SM4 默认值。多项目建议覆盖密钥：
+
+```php
+// params.php 或 params-local.php
+return [
+    'idCipher' => [
+        'key' => '0123456789abcdef', // 16 字节
+        'iv'  => 'fedcba9876543210', // 16 字节
+    ],
+];
+
+// 构造参数优先级更高
+$c = new IdCipher(['key' => '0123456789abcdef', 'iv' => 'fedcba9876543210']);
+```
+
+> 注意：
+> - 解密对密文宽容：URL-safe 与标准 Base64 均可、丢失 `=` 填充可解、含空白（换行/空格）可解；
+>   加密失败、明文非 ID、超出 PHP_INT_MAX 时抛异常（入参错误抛 `InvalidArgumentException`，其余为 `RuntimeException`）。
+> - 与 Go 的差异：Go 的 `util.EncryptID` 失败时降级返回原 ID，本组件一律抛异常，是否降级由调用方决定。
+> - 安全边界：默认密钥随源码分发且加密结果确定（同一 ID 密文恒定），它解决的是「不暴露自增 ID、防遍历」，
+>   不提供机密性；需要保密时必须覆盖 key / iv，并保持 Go 侧同步覆盖。
+> - 与 `Util::encryptId()`（AES 版、去掉 `=` 填充）口径不同，两者不可混用。
+
+#### 7. Redis操作使用
 
 ```php
 <?php
@@ -368,7 +423,7 @@ $redis->hset('hash', 'field', 'value');
 $hashValue = $redis->hget('hash', 'field');
 ```
 
-#### 7. Excel处理使用
+#### 8. Excel处理使用
 
 ```php
 <?php

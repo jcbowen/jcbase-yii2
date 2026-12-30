@@ -47,7 +47,7 @@ class SM4
     public $mode = 'CBC';
 
     /**
-     * @var string 输出/输入编码格式，可选值：Std、Raw、RawURL、Hex
+     * @var string 输出/输入编码格式，可选值见 $encodings（推荐使用 ENCODING_* 常量，旧名称 Std / Raw / RawURL 仍然可用）
      */
     public $encoding = 'Std';
 
@@ -62,6 +62,52 @@ class SM4
      * @var int SM4块大小（16字节）
      */
     const BLOCK_SIZE = 16;
+
+    /**
+     * 编码格式：标准 Base64，保留填充（旧名称 Std）
+     */
+    const ENCODING_BASE64 = 'Base64';
+
+    /**
+     * 编码格式：标准 Base64，去掉填充（旧名称 Raw）
+     */
+    const ENCODING_BASE64_NO_PAD = 'Base64NoPad';
+
+    /**
+     * 编码格式：URL-safe Base64（+→-、/→_），去掉填充（旧名称 RawURL，等价于 Go 的 base64.RawURLEncoding）
+     */
+    const ENCODING_BASE64_URL = 'Base64URL';
+
+    /**
+     * 编码格式：URL-safe Base64（+→-、/→_），保留填充（等价于 Go 的 base64.URLEncoding）
+     */
+    const ENCODING_BASE64_URL_PAD = 'Base64URLPad';
+
+    /**
+     * 编码格式：十六进制小写
+     */
+    const ENCODING_HEX = 'Hex';
+
+    /**
+     * @var array 支持的编码格式 => [是否 URL-safe, 是否保留填充]
+     *
+     * 左侧是推荐名称，右侧括号内是历史名称（别名，行为完全一致，为兼容保留）：
+     *   Base64          （Std）      标准 + 保留填充
+     *   Base64NoPad     （Raw）      标准 + 去掉填充 —— 注意 Raw 并非"原始字节"，而是不带填充的 Base64
+     *   Base64URL       （RawURL）   URL-safe + 去掉填充
+     *   Base64URLPad                  URL-safe + 保留填充
+     *   Hex                           十六进制（不适用上面两个维度）
+     */
+    private static $encodings = [
+        'Std'           => [false, true],
+        'Base64'        => [false, true],
+        'Raw'           => [false, false],
+        'Base64NoPad'   => [false, false],
+        'RawURL'        => [true, false],
+        'Base64URL'     => [true, false],
+        'Base64URLPad'  => [true, true],
+        'Hex'           => [null, null],
+    ];
 
     /**
      * @var bool|null 当前环境 OpenSSL 是否支持 SM4，null 表示尚未探测
@@ -388,6 +434,10 @@ class SM4
             throw new Exception('不支持的加密模式: ' . $this->mode);
         }
 
+        if (!isset(self::$encodings[$this->encoding])) {
+            throw new Exception('不支持的编码格式: ' . $this->encoding . '，可选值: ' . implode('、', array_keys(self::$encodings)));
+        }
+
         $this->validateSM4Key($this->key);
 
         // ECB 模式不使用 IV，无需校验
@@ -488,21 +538,28 @@ class SM4
      */
     private function encodeBytes(string $bytes): string
     {
-        switch ($this->encoding) {
-            case 'Raw':
-                return rtrim(base64_encode($bytes), '=');
-            case 'RawURL':
-                // 使用base64 URL编码，去除填充
-                return str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($bytes));
-            case 'Hex':
-                return bin2hex($bytes);
-            default: // Std
-                return base64_encode($bytes);
+        list($isUrl, $hasPad) = self::$encodings[$this->encoding];
+
+        if ($isUrl === null) {
+            return bin2hex($bytes);
         }
+
+        $encoded = base64_encode($bytes);
+
+        if ($isUrl) {
+            $encoded = str_replace(['+', '/'], ['-', '_'], $encoded);
+        }
+
+        return $hasPad ? $encoded : rtrim($encoded, '=');
     }
 
     /**
      * 字符串解码为字节数组
+     *
+     * 解码前会去掉所有空白字符（换行、空格等），兼容复制粘贴或 PEM 风格换行带入的空白。
+     * 采用严格模式解码：密文里混入非法字符时直接报错，而不是静默丢弃后得到一个"长度非法"的误导性错误。
+     * URL-safe 格式的解码会先把 - → +、_ → /，因此也接受标准 Base64 形式的输入。
+     * 是否保留填充只影响输出：没有填充的输入同样可以解码。
      *
      * @param string $str 编码后的字符串
      *
@@ -511,22 +568,30 @@ class SM4
      */
     private function decodeString(string $str): string
     {
-        switch ($this->encoding) {
-            case 'Raw':
-                // 为Raw编码添加必要的填充
-                $padding = strlen($str) % 4;
-                if ($padding !== 0) {
-                    $str .= str_repeat('=', 4 - $padding);
-                }
-                return base64_decode($str);
-            case 'RawURL':
-                // 替换字符后直接解码，不需要添加填充
-                $str = str_replace(['-', '_'], ['+', '/'], $str);
-                return base64_decode($str);
-            case 'Hex':
-                return hex2bin($str);
-            default: // Std
-                return base64_decode($str);
+        [$isUrl] = self::$encodings[$this->encoding];
+
+        // 解码前去掉所有空白字符（换行、空格等），兼容复制粘贴或 PEM 风格换行带入的空白；
+        // Hex 与 Base64 两种编码共用同一口径，字符合法性由各分支的严格解码校验兜底
+        $str = preg_replace('/\s+/', '', $str);
+
+        if ($isUrl === null) {
+            $bytes = @hex2bin($str);
+            if ($bytes === false) {
+                throw new Exception('密文不是合法的十六进制字符串');
+            }
+            return $bytes;
         }
+
+        if ($isUrl) {
+            $str = str_replace(['-', '_'], ['+', '/'], $str);
+        }
+
+        $bytes = base64_decode($str, true);
+
+        if ($bytes === false) {
+            throw new Exception('密文不是合法的' . ($isUrl ? 'URL-safe ' : '') . 'Base64 字符串');
+        }
+
+        return $bytes;
     }
 }

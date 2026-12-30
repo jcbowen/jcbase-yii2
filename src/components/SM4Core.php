@@ -17,6 +17,9 @@ use Exception;
  * 本类不依赖任何扩展（只需要 PHP 本身的位运算），用于在缺少 OpenSSL 支持时兜底，
  * 其加解密结果与 OpenSSL 的 `SM4-CBC` / `SM4-ECB` **逐字节一致**，可无缝互解。
  *
+ * 运行环境：算法用 32 位字做位运算（如 ord($byte) << 24），需要 64 位 PHP（PHP_INT_SIZE >= 8）；
+ * 32 位 PHP 下位运算结果会超出整数范围退化为 float，导致静默算错，入口处（assertLength）已显式拦截并抛出异常。
+ *
  * 注意：本类只负责「分组运算」，不做填充，输入必须是 16 字节的整数倍。
  * 填充请交给上层（SM4 类的 PKCS7）。
  *
@@ -460,6 +463,12 @@ class SM4Core
      */
     private static function assertLength(string $data, string $key, $iv = null)
     {
+        // 算法用 32 位字做位运算（如 ord($byte) << 24），结果会超出 32 位 PHP 的整数范围并退化为 float，
+        // 导致静默算错。这里显式拦截，给出明确错误而不是产出错误密文。
+        if (PHP_INT_SIZE < 8) {
+            throw new Exception('纯 PHP 实现的 SM4 需要 64 位 PHP，当前为 ' . (PHP_INT_SIZE * 8) . ' 位');
+        }
+
         if (strlen($key) !== self::KEY_SIZE) {
             throw new Exception('SM4 密钥长度必须为 ' . self::KEY_SIZE . ' 字节，当前：' . strlen($key));
         }
